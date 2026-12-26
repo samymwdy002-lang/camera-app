@@ -1,0 +1,230 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          set -e
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'END_OF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/build.gradle')"
+          cat > 'app/build.gradle' <<'END_OF_FILE'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.example.camera'
+            compileSdk 35
+            defaultConfig { applicationId 'com.example.camera'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'END_OF_FILE'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <application android:label="الكاميرا" android:icon="@android:drawable/ic_menu_camera" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|uiMode">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/java/com/example/camera/MainActivity.java')"
+          cat > 'app/src/main/java/com/example/camera/MainActivity.java' <<'END_OF_FILE'
+          package com.example.camera;
+          import android.app.Activity;
+          import android.os.*;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import android.content.ContentValues;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+            WebView web;
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              web = new WebView(this);
+              web.setFitsSystemWindows(true);
+              setContentView(web);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              web.addJavascriptInterface(this, "Android");
+              web.setWebChromeClient(new WebChromeClient() {
+                public void onPermissionRequest(PermissionRequest r) { r.grant(r.getResources()); }
+              });
+              if (checkSelfPermission("android.permission.CAMERA") == 0) load();
+              else requestPermissions(new String[]{"android.permission.CAMERA"}, 1);
+            }
+            public void onRequestPermissionsResult(int c, String[] p, int[] r) { load(); }
+            void load() {
+              try {
+                java.io.InputStream in = getAssets().open("index.html");
+                String html = new java.util.Scanner(in, "UTF-8").useDelimiter("\\A").next();
+                web.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null);
+              } catch (Exception e) { throw new RuntimeException(e); }
+            }
+            @JavascriptInterface
+            public void save(String data) {
+              String msg = "تم الحفظ في الصور";
+              try {
+                ContentValues v = new ContentValues();
+                v.put("_display_name", "photo_" + System.currentTimeMillis() + ".jpg");
+                v.put("mime_type", "image/jpeg");
+                try (OutputStream o = getContentResolver().openOutputStream(
+                    getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v))) {
+                  o.write(Base64.decode(data, Base64.DEFAULT));
+                }
+              } catch (Exception e) { msg = "تعذر الحفظ"; }
+              final String m = msg;
+              runOnUiThread(() -> Toast.makeText(this, m, Toast.LENGTH_SHORT).show());
+            }
+          }
+          END_OF_FILE
+          mkdir -p "$(dirname 'app/src/main/assets/index.html')"
+          cat > 'app/src/main/assets/index.html' <<'END_OF_FILE'
+          <!doctype html>
+          <html lang="ar" dir="rtl">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>الكاميرا</title>
+          <style>
+          :root{box-sizing:border-box;--bg:#e9ecef;--fg:#16202a;--card:#fff;--accent:#d92d20;color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+          @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1419;--fg:#eef2f5;--card:#1c242d;color-scheme:dark}}
+          :root[data-theme="dark"]{--bg:#0f1419;--fg:#eef2f5;--card:#1c242d;color-scheme:dark}
+          *{box-sizing:inherit}
+          html,body{height:100%;margin:0}
+          body{background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;padding:10px;max-width:560px;margin:auto}
+          #view{flex:1;min-height:0;background:#000;border-radius:20px;overflow:hidden;position:relative;display:grid;place-items:center}
+          video,#shot{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+          #msg{color:#fff;text-align:center;padding:24px;z-index:1;line-height:1.8}
+          .row{display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap}
+          button,label.btn{font:inherit;border:0;border-radius:99px;padding:10px 16px;background:var(--card);color:var(--fg);cursor:pointer}
+          button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+          #snap{width:72px;height:72px;padding:0;background:var(--accent);border:5px solid var(--card);outline:2px solid var(--accent)}
+          button:disabled{opacity:.4}
+          [hidden]{display:none!important}
+          input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+          </style>
+          </head>
+          <body>
+          <div id="view">
+            <video id="v" autoplay playsinline muted hidden></video>
+            <img id="shot" alt="الصورة الملتقطة" hidden>
+            <div id="msg">
+              <p id="text">اضغط لتشغيل الكاميرا</p>
+              <button id="start">تشغيل الكاميرا</button>
+            </div>
+          </div>
+          <div class="row" id="filters"></div>
+          <div class="row">
+            <button id="flip" disabled>تبديل</button>
+            <button id="snap" aria-label="التقاط صورة" disabled></button>
+            <button id="save" disabled>حفظ</button>
+          </div>
+          <script>
+          const $=id=>document.getElementById(id);
+          const F=[["عادي","none"],["أبيض وأسود","grayscale(1)"],["دافئ","sepia(.45) saturate(1.3)"],["زاهي","saturate(1.8) contrast(1.1)"]];
+          let filter="none",facing="environment",stream=null,source=null,blob=null;
+
+          F.forEach(([name,css],i)=>{
+            const b=document.createElement("button");
+            b.textContent=name;b.setAttribute("aria-pressed",!i);
+            b.onclick=()=>{
+              filter=css;
+              [...$("filters").children].forEach(x=>x.setAttribute("aria-pressed",x===b));
+              $("v").style.filter=css;
+              if(source)render();
+            };
+            $("filters").append(b);
+          });
+
+          function stop(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null}
+
+          async function start(){
+            stop();source=null;blob=null;
+            $("shot").hidden=true;$("save").disabled=true;
+            try{
+              stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});
+              $("v").srcObject=stream;
+              $("v").style.transform=facing==="user"?"scaleX(-1)":"";
+              $("v").hidden=false;$("msg").hidden=true;
+              $("snap").disabled=false;$("flip").disabled=false;
+            }catch(e){
+              $("v").hidden=true;$("msg").hidden=false;$("start").hidden=true;
+              $("text").textContent="الكاميرا المباشرة غير متاحة هنا. اسمح بإذن الكاميرا من الإعدادات ثم أعد فتح التطبيق.";
+              $("snap").disabled=true;$("flip").disabled=true;
+            }
+          }
+
+          // الفلتر يطبَّق على البكسلات ليعمل أيضاً في Safari
+          function apply(c){
+            if(filter==="none")return;
+            const x=c.getContext("2d"),d=x.getImageData(0,0,c.width,c.height),p=d.data;
+            for(let i=0;i<p.length;i+=4){
+              let r=p[i],g=p[i+1],b=p[i+2];const y=.21*r+.72*g+.07*b;
+              if(filter.startsWith("grayscale"))r=g=b=y;
+              else if(filter.startsWith("sepia")){r=r*1.12+8;g=g*1.02;b=b*.82}
+              else{r=y+(r-y)*1.8;g=y+(g-y)*1.8;b=y+(b-y)*1.8}
+              p[i]=r;p[i+1]=g;p[i+2]=b;
+            }
+            x.putImageData(d,0,0);
+          }
+
+          function render(){
+            const c=document.createElement("canvas");
+            c.width=source.width;c.height=source.height;
+            c.getContext("2d").drawImage(source,0,0);
+            apply(c);
+            $("shot").src=c.toDataURL("image/jpeg",.92);
+            c.toBlob(b=>{blob=b;$("save").disabled=false},"image/jpeg",.92);
+            $("shot").hidden=false;$("v").hidden=true;$("msg").hidden=true;
+          }
+
+          function grab(el,w,h,mirror){
+            const k=Math.min(1,2000/Math.max(w,h));
+            source=document.createElement("canvas");
+            source.width=w*k;source.height=h*k;
+            const x=source.getContext("2d");
+            if(mirror){x.translate(source.width,0);x.scale(-1,1)}
+            x.drawImage(el,0,0,source.width,source.height);
+            render();
+          }
+
+          $("start").onclick=start;
+          $("flip").onclick=()=>{facing=facing==="user"?"environment":"user";start()};
+          $("snap").onclick=()=>{
+            if(source){start();return}
+            const v=$("v");if(!v.videoWidth)return;
+            grab(v,v.videoWidth,v.videoHeight,facing==="user");
+            stop();$("flip").disabled=true;
+            $("snap").setAttribute("aria-label","صورة جديدة");
+          };
+          $("save").onclick=()=>{if(blob)Android.save($("shot").src.split(",")[1])};
+          addEventListener("pagehide",stop);
+          start();
+          </script>
+          </body>
+          </html>
+          END_OF_FILE
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
